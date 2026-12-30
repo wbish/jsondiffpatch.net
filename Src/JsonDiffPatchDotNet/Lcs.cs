@@ -56,7 +56,7 @@ namespace JsonDiffPatchDotNet
 
             while (index1 != 0 && index2 != 0)
             {
-                var sameLetter = match.Match(left[index1 - 1], right[index2 - 1]);
+                var sameLetter = match.MatchArrayElement(left[index1 - 1], index1 - 1, right[index2 - 1], index2 - 1);
 
                 if (sameLetter)
                 {

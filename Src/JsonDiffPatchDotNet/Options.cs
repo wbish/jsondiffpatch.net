@@ -32,6 +32,12 @@ namespace JsonDiffPatchDotNet
         public long MinEfficientTextDiffLength { get; set; }
 
 		/// <summary>
+		/// When true, array entries without an ObjectHash are matched by content (the behavior prior to
+		/// index-based matching) instead of by index. Provided for backwards compatibility. The default is false.
+		/// </summary>
+		public bool LegacyArrayMatching { get; set; }
+
+		/// <summary>
 		/// Specifies which paths to exclude from the diff patch set
 		/// </summary>
 		public List<string> ExcludePaths { get; set; } = new List<string>();

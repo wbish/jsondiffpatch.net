@@ -380,7 +380,7 @@ namespace JsonDiffPatchDotNet
 		private JObject ArrayDiff(JArray left, JArray right)
         {
             var objectHash = this._options.ObjectHash;
-            var itemMatch = new DefaultItemMatch(objectHash);
+            var itemMatch = new DefaultItemMatch(objectHash, _options.LegacyArrayMatching);
 			
 			var result = JObject.Parse(@"{ ""_t"": ""a"" }");
 
@@ -443,11 +443,6 @@ namespace JsonDiffPatchDotNet
                 // Trivial case, a block (1 or more consecutive items) was removed
                 for (int index = commonHead; index < left.Count - commonTail; ++index)
                 {
-					if (result.ContainsKey(index.ToString()))
-					{
-						result.Remove(index.ToString());
-					}
-
 					result[$"_{index}"] = new JArray(left[index], 0, (int)DiffOperation.Deleted);
                 }
 
@@ -456,7 +451,8 @@ namespace JsonDiffPatchDotNet
 
 			// Keep track of items in the array that were deleted, as if they are added back, 
 			// they can be treated as moves
-			Dictionary<object, int> deletes = new Dictionary<object, int>();
+			// Identical entries share a key, so each key holds the indices of all matching deletes.
+			Dictionary<object, Queue<int>> deletes = new Dictionary<object, Queue<int>>();
 			
 			var comparer = new JTokenEqualityComparer();
 
@@ -471,17 +467,23 @@ namespace JsonDiffPatchDotNet
                 if (lcs.Indices1.IndexOf(index - commonHead) < 0)
                 {
 					// Removed
-                    if (result.ContainsKey(index.ToString()))
-                    {
-                        result.Remove(index.ToString());
-                    }
-
 					// If handling moves, mark the delete
 					if (_options.DiffArrayOptions.DetectMove)
 					{
 						var entryId = (objectHash == null || left[index].Type != JTokenType.Object) ? comparer.GetHashCode(left[index]) : objectHash.Invoke(left[index]);
 
-						deletes.Add(entryId, index);
+						// A null hash means the entry can't be matched, so it can't be part of a move
+						if (entryId != null)
+						{
+							Queue<int> deletedIndices;
+							if (!deletes.TryGetValue(entryId, out deletedIndices))
+							{
+								deletedIndices = new Queue<int>();
+								deletes[entryId] = deletedIndices;
+							}
+
+							deletedIndices.Enqueue(index);
+						}
 					}
 					
                     result[$"_{index}"] = new JArray(left[index], 0, (int)DiffOperation.Deleted);
@@ -495,12 +497,20 @@ namespace JsonDiffPatchDotNet
 				if (indexRight < 0)
                 {
 					// If handling moves, check to see if the entry was already marked as deleted
-					var entryId = (objectHash == null || right[index].Type != JTokenType.Object) ? comparer.GetHashCode(right[index]) : objectHash.Invoke(right[index]);
+					object entryId = null;
+					if (_options.DiffArrayOptions.DetectMove)
+					{
+						entryId = (objectHash == null || right[index].Type != JTokenType.Object) ? comparer.GetHashCode(right[index]) : objectHash.Invoke(right[index]);
+					}
 
-					if (_options.DiffArrayOptions.DetectMove && deletes.ContainsKey(entryId))
+					Queue<int> matchingDeletes = null;
+
+					if (entryId != null
+						&& deletes.TryGetValue(entryId, out matchingDeletes)
+						&& matchingDeletes.Count > 0)
 					{
 						// If added and deleted, it was moved (though still potentially modified)
-						var compareIndex = deletes[entryId];
+						var compareIndex = matchingDeletes.Dequeue();
 						result.Remove("_" + compareIndex.ToString());
 
 						// Only include a move in final result if flag is set
@@ -689,6 +699,7 @@ namespace JsonDiffPatchDotNet
 			var toRemove = new List<JProperty>();
 			var toInsert = new List<JProperty>();
 			var toModify = new List<JProperty>();
+			var moves = new List<KeyValuePair<string, int>>();
 
 			foreach (JProperty op in patch.Properties())
 			{
@@ -706,7 +717,7 @@ namespace JsonDiffPatchDotNet
 
 						if (value[2].ToObject<int>() == (int)DiffOperation.ArrayMove)
 						{
-							toInsert.Add(new JProperty(op.Name.Substring(1), new JArray(right[value[1].ToObject<int>()].DeepClone())));
+							moves.Add(new KeyValuePair<string, int>(op.Name.Substring(1), value[1].ToObject<int>()));
 							toRemove.Add(newOp);
 						}
 						else
@@ -737,6 +748,12 @@ namespace JsonDiffPatchDotNet
 			{
 				JToken p = Unpatch(right[int.Parse(op.Name)], op.Value);
 				right[int.Parse(op.Name)] = p;
+			}
+
+			// moved entries are cloned after being unpatched, so a moved and modified entry is restored correctly
+			foreach (var move in moves)
+			{
+				toInsert.Add(new JProperty(move.Key, new JArray(right[move.Value].DeepClone())));
 			}
 
 			// remove items, in reverse order to avoid sawing our own floor

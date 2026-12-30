@@ -13,5 +13,10 @@ namespace JsonDiffPatchDotNet
         {
             
         }
+
+        public DefaultItemMatch(Func<JToken, object> objectHash, bool legacyArrayMatching):base(objectHash, legacyArrayMatching)
+        {
+
+        }
     }
 }

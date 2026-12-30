@@ -284,6 +284,148 @@ namespace JsonDiffPatchDotNet.UnitTests
 		}
 
 		[Test]
+		public void Diff_EfficientArrayDiffWithComplexObjectHeadAdded_NoObjectHash_LegacyArrayMatching_MatchesByContent()
+		{
+			var jdp = new JsonDiffPatch(new Options { ArrayDiff = ArrayDiffMode.Efficient, LegacyArrayMatching = true });
+			var left = JToken.Parse(@"[{""Id"":""A"", ""p"":false}, {""Id"":""B"", ""p"":true}]");
+			var right = JToken.Parse(@"[{""Id"":""NEW"", ""p"":false}, {""Id"":""A"", ""p"":false}, {""Id"":""B"", ""p"":true}]");
+
+			JObject diff = jdp.Diff(left, right) as JObject;
+
+			Assert.IsNotNull(diff);
+			Assert.AreEqual(2, diff.Properties().Count());
+			Assert.AreEqual(diff["0"], JToken.Parse(@"[{""Id"":""NEW"", ""p"":false}]"));
+			Assert.AreEqual(right, jdp.Patch(left, diff));
+		}
+
+		[Test]
+		public void Diff_EfficientArrayDiffMixedTypes_NoObjectHash_ObjectModifiedAtSameIndex_ProducesNestedDiff()
+		{
+			var jdp = new JsonDiffPatch(new Options { ArrayDiff = ArrayDiffMode.Efficient });
+			var left = JToken.Parse(@"[""x"", {""a"":1, ""n"":1}, {""b"":2}]");
+			var right = JToken.Parse(@"[""y"", {""a"":1, ""n"":2}, {""b"":2}, 5]");
+
+			JObject diff = jdp.Diff(left, right) as JObject;
+
+			Assert.IsNotNull(diff);
+			Assert.AreEqual(JToken.Parse("[1, 2]"), diff["1"]["n"]);
+			Assert.IsNull(diff["_1"]);
+			Assert.AreEqual(right, jdp.Patch(left, diff));
+		}
+
+		[Test]
+		public void Diff_ObjectHash_DetectMove_MovedAndModifiedEntry_UnpatchRestoresOriginal()
+		{
+			var jdp = new JsonDiffPatch(new Options
+			{
+				ObjectHash = t => t["id"].ToString(),
+				DiffArrayOptions = new ArrayOptions { DetectMove = true, IncludeValueOnMove = true }
+			});
+			var left = JToken.Parse("[{\"id\":2}, {\"id\":1}]");
+			var right = JToken.Parse("[{\"id\":1, \"v\":1}, {\"id\":2}]");
+
+			JToken diff = jdp.Diff(left, right);
+
+			Assert.IsNotNull(diff);
+			Assert.AreEqual(right, jdp.Patch(left.DeepClone(), diff));
+			Assert.AreEqual(left, jdp.Unpatch(right.DeepClone(), diff));
+		}
+
+		[TestCase("[1]", "[{\"v\":1}]")]
+		[TestCase("[{\"v\":1}]", "[1]")]
+		[TestCase("[{\"v\":1}, {\"id\":1}]", "[{\"id\":1}, {\"v\":2}]")]
+		public void Diff_ObjectHash_DetectMove_NullHash_DoesNotThrowAndRoundTrips(string leftJson, string rightJson)
+		{
+			var jdp = new JsonDiffPatch(new Options
+			{
+				ObjectHash = t => t["id"]?.ToString(),
+				DiffArrayOptions = new ArrayOptions { DetectMove = true, IncludeValueOnMove = true }
+			});
+			var left = JToken.Parse(leftJson);
+			var right = JToken.Parse(rightJson);
+
+			JToken diff = jdp.Diff(left, right);
+
+			Assert.IsNotNull(diff);
+			Assert.AreEqual(right, jdp.Patch(left.DeepClone(), diff));
+			Assert.AreEqual(left, jdp.Unpatch(right.DeepClone(), diff));
+		}
+
+		[Test]
+		public void Diff_ObjectHash_RemovedEntryIndexMatchesModifiedTailIndex_KeepsModification_TrivialRemoval()
+		{
+			var jdp = new JsonDiffPatch(new Options { ObjectHash = t => t["id"].ToString() });
+			var left = JToken.Parse("[1, {\"id\":1}]");
+			var right = JToken.Parse("[{\"id\":1, \"v\":1}]");
+
+			JToken diff = jdp.Diff(left, right);
+
+			Assert.IsNotNull(diff["0"]);
+			Assert.AreEqual(right, jdp.Patch(left.DeepClone(), diff));
+			Assert.AreEqual(left, jdp.Unpatch(right.DeepClone(), diff));
+		}
+
+		[Test]
+		public void Diff_ObjectHash_RemovedEntryIndexMatchesModifiedTailIndex_KeepsModification_Lcs()
+		{
+			var jdp = new JsonDiffPatch(new Options { ObjectHash = t => t["id"].ToString() });
+			var left = JToken.Parse("[1, 2, {\"id\":1}]");
+			var right = JToken.Parse("[3, {\"id\":1, \"v\":1}]");
+
+			JToken diff = jdp.Diff(left, right);
+
+			Assert.IsNotNull(diff["1"]);
+			Assert.AreEqual(right, jdp.Patch(left.DeepClone(), diff));
+			Assert.AreEqual(left, jdp.Unpatch(right.DeepClone(), diff));
+		}
+
+		[TestCase("[{\"id\":1}]", "[5]")]
+		[TestCase("[5]", "[{\"id\":1}]")]
+		[TestCase("{\"a\":{\"id\":1}}", "{\"a\":5}")]
+		[TestCase("{\"a\":{\"id\":1}}", "{\"a\":[1]}")]
+		[TestCase("{\"a\":5}", "{\"a\":{\"id\":1}}")]
+		public void Diff_ObjectHash_ObjectChangesToNonObject_DoesNotInvokeHashAndRoundTrips(string leftJson, string rightJson)
+		{
+			var jdp = new JsonDiffPatch(new Options { ObjectHash = t => t["id"].ToString() });
+			var left = JToken.Parse(leftJson);
+			var right = JToken.Parse(rightJson);
+
+			JToken diff = jdp.Diff(left, right);
+
+			Assert.IsNotNull(diff);
+			Assert.AreEqual(right, jdp.Patch(left.DeepClone(), diff));
+			Assert.AreEqual(left, jdp.Unpatch(right.DeepClone(), diff));
+		}
+
+		[Test]
+		public void Diff_EfficientArrayDiff_DetectMove_IdenticalEntriesDeleted_DoesNotThrowAndRoundTrips()
+		{
+			var jdp = new JsonDiffPatch(new Options { DiffArrayOptions = new ArrayOptions { DetectMove = true, IncludeValueOnMove = true } });
+			var left = JToken.Parse("[1, 1]");
+			var right = JToken.Parse("[2]");
+
+			JToken diff = jdp.Diff(left, right);
+
+			Assert.IsNotNull(diff);
+			Assert.AreEqual(right, jdp.Patch(left.DeepClone(), diff));
+			Assert.AreEqual(left, jdp.Unpatch(right.DeepClone(), diff));
+		}
+
+		[Test]
+		public void Diff_EfficientArrayDiff_DetectMove_SingleDeleteMatchesOnlyOneAdd_RoundTrips()
+		{
+			var jdp = new JsonDiffPatch(new Options { DiffArrayOptions = new ArrayOptions { DetectMove = true, IncludeValueOnMove = true } });
+			var left = JToken.Parse("[1, 2]");
+			var right = JToken.Parse("[2, 2, 1]");
+
+			JToken diff = jdp.Diff(left, right);
+
+			Assert.IsNotNull(diff);
+			Assert.AreEqual(right, jdp.Patch(left.DeepClone(), diff));
+			Assert.AreEqual(left, jdp.Unpatch(right.DeepClone(), diff));
+		}
+
+		[Test]
 		public void Diff_EfficientArrayDiffWithComplexObject_NoObjectHash_ValidDiff()
 		{
 			var jdp = new JsonDiffPatch(new Options { ArrayDiff = ArrayDiffMode.Efficient });
